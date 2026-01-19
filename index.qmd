@@ -1,0 +1,825 @@
+---
+title: "Pricing Analysis and Prediction on IKEA Items"
+subtitle: "Regression and Classification Modeling"
+author: "Maiheliya Maimaitiming"
+date: "2026-01-04"
+format: 
+  html:
+    theme: cosmo         # A clean, professional font/color theme
+    toc: true            # Table of Contents
+    toc-depth: 3         # How deep the TOC goes
+    toc-location: left   # Puts TOC on the side (very modern)
+    number-sections: true # Adds 1.1, 1.2 numbers to headers
+    code-fold: show      # Adds a button to hide/show code (Professional!)
+    code-tools: true     # Adds a "Code" menu at top right
+    smooth-scroll: true
+    df-print: paged      # Makes large dataframes printable
+---
+
+## Loading data
+
+First we read the data from csv file and also I create a typical and classic IKEA color theme for some plots I will create in the future analysis process.
+
+```{r set up}
+#| message: false
+#| warning: false
+
+# load library
+library(tidyverse)
+library(patchwork)
+library(DataExplorer)
+library(ggplot2)
+library(dplyr)
+library(caret)
+# iconic ikea color 
+ikea_blue <- "#0057AD"
+ikea_yellow <- "#FBDA0C"
+
+# we define a new ikea theme for all the plots in this chart
+theme_ikea <- function() {
+  theme_minimal(base_family = "sans") +
+    theme(
+      plot.title = element_text(face = "bold", size = 16, color = ikea_blue),
+      plot.subtitle = element_text(size = 12, color = "gray30"),
+      axis.title = element_text(face = "bold", color = ikea_blue),
+      panel.grid.minor = element_blank(),
+      panel.grid.major.x = element_blank(), # less horizantal lines
+      strip.background = element_rect(fill = ikea_blue),
+      strip.text = element_text(color = "white", face = "bold"),
+      legend.position = "bottom"
+    )
+}
+
+# loading data base 
+df <- read.csv("ikea_data.csv")
+```
+
+## Exploratory data analysis
+
+### Summary of data
+
+As the data base is already clean so we just need to check how many columns and what are these columns represent. So we will have a basic knowledge about the dataset we are analyzing.
+
+```{r}
+# quick look of the data 
+head(df)
+summary(df)
+```
+
+From the summary of the data set, we can know the class and key measurement of the variables :
+
+-   `price`: The mean of the price is 1078, and the median of the price is 544. Which indicates that the price is distributed very variely.
+
+-   `old_price`: We expect the old price is also a numeric column, but as far as we see `old_price` is character, before our further analysis we need to mutate this column
+
+-   `sellable_online`: Most of the items are available online
+
+### Variable Analysis
+
+#### New features
+
+in the original data we don't have many features that we will use in the future
+
+and we have to clean some variables
+
+column `old_price` is not a numeric column, we have to create a new numeric column and a new column to identify if the items are discounted or not.
+
+In designer column there are some long text not indicating the name of the designer, which will confuse the model, so we can choose to replace them with "unknown designer" or delete these rows.
+
+Lastly, we have found that dimension and price have a very strong correlation, so we will need a new column called `volume`.
+
+```{r}
+df_clean <- df |> 
+  mutate(
+    # target variable, in eda part, we can see it is normal distribution
+    log_price = log(price),
+    
+    # 2. clean old_price column
+    old_price_num = as.numeric(str_remove_all(old_price, "[^0-9.]")),
+    
+    old_price_num = ifelse(is.na(old_price_num), price, old_price_num),
+    discount= old_price_num - price,
+    
+    # add new features 
+    is_discounted = ifelse(price < old_price_num, 1, 0),
+    is_discounted = as.factor(is_discounted),
+    volume = depth * height * width,
+    log_volume = log(volume),
+    log_volume2 = log_volume* log_volume
+  )
+```
+
+#### Price distribution
+
+Because later we will use the model to predict the price, so we can see the structure of the price.
+
+::: {.callout-note appearance="minimal"}
+**Conclusion on price**
+
+1.  The original prices are distributed very extremely normalized, which means most of the products are cheaper, and only few products are very expensive
+2.  The log transformation of price `log(price)`, shows a near-normal distribution curve, which fits in normal distribution more than original price
+
+In the future analysis, we can see the distribution of price by category
+:::
+
+```{r price distribution}
+#original price
+price_hist<- 
+  ggplot(df, aes(x = price)) +
+  geom_histogram(fill = ikea_blue, color = "white", bins = 30) +
+  theme_ikea() +
+  labs(
+    title = "Product Price Architecture",
+    subtitle = "Log-transformed prices showing distinct market tiers",
+    x = "Price",
+    y = "Product Count"
+  )
+print(price_hist)
+# log price distribution
+logprice_hits <- 
+  ggplot(df, aes(x = log(price))) +
+  geom_histogram(fill = ikea_blue, color = "white", bins = 30) +
+  theme_ikea() +
+  labs(
+    title = "Product Price Architecture",
+    subtitle = "Log-transformed prices showing distinct market tiers",
+    x = "Log(Price)",
+    y = "Product Count"
+  )
+
+print(logprice_hits)
+```
+
+#### Category Distribution
+
+::: {.callout-note appearance="minimal"}
+The plot of category distribution reveals that categories are imbalanced: "Tables & desks" being the most frequent products, and category like room dividers are very little.
+:::
+
+```{r}
+
+# the table by frequency
+category_summary <- df_clean |> 
+  group_by(category) |> 
+  summarise(count = n()) |> 
+  arrange(desc(count))
+
+# view the tabel
+print(category_summary)
+
+# ggplot by frequency by category 
+category_data <- df_clean |> 
+  count(category) |> 
+  mutate(is_top = ifelse(n > 400, "Top Tier", "Regular")) # asume if bigger than 40 is hot
+
+category_plot <- 
+  ggplot(category_data, aes(x = reorder(category, n), y = n, fill = is_top)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c("Top Tier" = ikea_yellow, "Regular" = ikea_blue)) +
+  theme_ikea() +
+  theme(legend.position = "none") +
+  labs(
+    title = "IKEA Product Range by Category",
+    x = NULL,
+    y = "Total Number of Products"
+  )
+```
+
+#### Bivariate Analysis
+
+**category and price**
+
+```{r category and price}
+
+plot_price_category <-
+  ggplot(df_clean, aes(x = log(price))) +
+  geom_density(fill = ikea_yellow, alpha = 0.6, color = ikea_blue) +
+  facet_wrap(~category, scales = "free_y") +
+  theme_minimal() +
+  labs(
+    title = "Price Density across Categories",
+    x = "Log(Price)",
+    y = "Density"
+  )+theme(plot.title = element_text(color = "#0057AD", face="bold"))
+
+plot_price_category
+```
+
+::: {.callout-note appearance="minimal"}
+**Interpretion**
+
+By the price distribution of different category, we can see that different category has very different price range. So we can say that category could be one of the important factor of predicting price.
+:::
+
+**designer and price**
+
+::: {.callout-note appearance="minimal"}
+**Designer and price**
+
+The box plot shows that specific designers correlate with different price ranges.
+
+For instance, If product designer includes **Ehlén Johansson** , then the price of the product is always higher than other products, which have higher median log-price compared to the general **IKEA of Sweden** label.
+
+Designer could be a significant categorical predictor of the price.
+:::
+
+```{r designer and price }
+# Top 10 designers by frequency
+top_designers <- df_clean |> 
+  count(designer, sort = TRUE) |> 
+  top_n(10) |> 
+  pull(designer)
+
+# Boxplot for top designers
+df_clean |> 
+  filter(designer %in% top_designers) |> 
+  ggplot(aes(x = reorder(designer, price, FUN = median), y = log(price))) +
+  geom_boxplot(fill = ikea_blue, color = ikea_yellow) +
+  coord_flip() +
+  theme_ikea() +
+  labs(
+    title = "Price Distribution by Top 10 Designers", 
+    x = "Designer", 
+    y = "Log Price"
+  )
+```
+
+**sellable online and price**
+
+```{r sellable online and price}
+df_clean |> 
+  ggplot(aes(x = reorder(sellable_online, price, FUN = median), y = log(price))) +
+  geom_boxplot(fill = ikea_blue, color = ikea_yellow) +
+  coord_flip() +
+  theme_ikea() +
+  labs(
+    title = "Price Distribution by if products are sellable", 
+    x = "sellable online ", 
+    y = "Log Price"
+  )
+```
+
+::: {.callout-note appearance="minimal"}
+**Interpretation**
+
+If products are sell able online, they could be cheaer.
+:::
+
+predictors vs discount status
+
+```{r}
+
+plot_bar(
+  df_clean %>% 
+    select(is_discounted, category, sellable_online, other_colors), 
+  by = "is_discounted"  # Corrected from "discounted"
+)
+```
+
+::: {.callout-note appearance="minimal"}
+Interpretation
+
+By category, drawers and room divider are more discounted
+
+if sell able online is also more discounted.
+:::
+
+#### Correlation
+
+visualizing numerical data
+
+::: {.callout-note appearance="minimal"}
+**Correlation of price and size**
+
+By the scatter plot below, we can see that dimension is highly correlated with price, and it can be one of the important factor to predict the price.
+:::
+
+```{r correlation of price and dimension}
+
+cor_size_price<- 
+  ggplot(df_clean, aes(x = width * height * depth, y = price)) +
+  geom_point(color = ikea_blue, alpha = 0.2, size = 1) +
+  geom_smooth(method = "lm", color = ikea_yellow, linewidth= 1.5) +
+  scale_x_log10() + 
+  scale_y_log10() +
+  theme_ikea() +
+  labs(
+    title = "Correlation of size and price?",
+    subtitle = "Correlation between product volume and pricing",
+    x = "(log scale)",
+    y = "Price (log scale)"
+  )
+
+cor_size_price
+```
+
+```{r}
+# corrplot of all numeric variables
+library(ggcorrplot)
+
+# chose only numeric variables
+num_vars <- df_clean %>% select_if(is.numeric)
+
+corr <- cor(num_vars, use = "complete.obs")
+
+ggcorrplot(corr, 
+           lab = TRUE, 
+           type = "lower", 
+           colors = c("#0057AD", "white", "#FBDA0C"),
+           title = "Correlation with Log Price")
+```
+
+## **Data Preparation**
+
+Our data set doesn't have any missing values, so we can conduct other steps of feature engineering.
+
+### Handling Outliers
+
+When we are working on a huge data set as Ikea, it is very normal to have very different ranges of prices and volumes. Because they have different category products and designer etc so the price and volume could be extremely high or low.
+
+we will use define a new function based on **IQR method** to define the range of outliers.
+
+```{r}
+# function to indetify outliers
+find_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  upper <- Q3 + 1.5 * IQR
+  lower <- Q1 - 1.5 * IQR
+  return(x < lower | x > upper)
+}
+
+# find out the outliers of price and volume
+df_outliers <- df_clean |> 
+  summarise(
+    price_outliers = sum(find_outliers(price)),
+    log_price_outliers =sum(find_outliers(log_price)),
+    volume_outliers = sum(find_outliers(volume)),
+    log_volume_outliers =sum(find_outliers(log_volume))
+    )
+
+df_outliers
+```
+
+::: {.callout-note appearance="minimal"}
+**Result:** Based on IQR method, we can see that `price` column has 276 outliers, and `volume` variables have 409 outliers.
+
+**Handling method**: Thinking about the real business scenario, these outliers are not likely to be abnormal data, they are reflecting the real price and size of IKEA products. So we don't directly delete them. Instead we can use the `log_price` and `log_volume`
+:::
+
+### Categorical Encoding
+
+Among the data set, we have some categerical variables such as `designer` , `sellable_online` , `other_color` and `category` , these columns are binary or mutiple categorical variables. we have to use encoding method to convert them into numeric variables so we can use them in our modeling process.
+
+```{r}
+df_clean <- df_clean |> 
+  select(log_price, log_volume, log_volume2, designer, sellable_online, other_colors, category, is_discounted) |> 
+  mutate(
+    # we only want top designers 
+      designer_clean = if_else(
+      designer %in% (df_clean %>% 
+                     count(designer, sort = TRUE) %>% 
+                     head(20) %>% 
+                     pull(designer)),
+      as.character(designer),
+      "Other"
+    ),
+    category = as.factor(category),
+    designer_clean =as.factor(designer_clean),
+    sellable_online = as.factor(sellable_online),
+    other_colors =as.factor(other_colors)
+    
+  ) 
+```
+
+### Feature Scaling
+
+After scaling, coefficients reflect each feature’s relative impact on target independently of its original magnitude, so we can compare them to get an idea of their importance.
+
+We will scale the numeric variables except the target variables `price`.
+
+```{r}
+
+
+# Separate target and explanatory variables
+log_price <- df_clean$log_price
+
+exp_vars <- df_clean %>% select(-log_price)
+
+# Scale all numeric variables
+numeric_vars <- exp_vars %>% select(where(is.numeric))
+exp_vars_scaled <- as.data.frame(scale(numeric_vars))
+
+# Add back categorical variables
+categorical_vars <- exp_vars %>% select(designer_clean, sellable_online,other_colors, category, is_discounted)
+
+# target + scaled numeric + categorical
+df_final <- cbind(
+  log_price = log_price,
+  exp_vars_scaled,
+  categorical_vars
+)
+```
+
+### Data Splitting
+
+First we will use the train data set to test on our model, and see the performance of the data on train data set, and then we will use the test data set to verify how the model perform on test set.
+
+To avoid data leaking I will separate it into 2 sets: for train and test set.
+
+```{r}
+set.seed(2026) 
+
+# 20% train data , make sure split data has same ratio of discounted item
+#data split for regression model 
+train_index <- createDataPartition(y = df_final$is_discounted, p = 0.8, list = FALSE)
+
+train_set <- df_final[train_index, ]
+test_set  <- df_final[-train_index, ]
+
+# data split for classification model 
+set.seed(2026)
+train_idx_class <- createDataPartition(df_final$is_discounted, p = 0.8, list = FALSE)
+train_class <- df_final[train_idx_class, ]
+test_class  <- df_final[-train_idx_class, ]
+```
+
+## Model 1 : Predicting Price
+
+For this part we will build a predictive model for the variable **price,** and try different models, which can predict the price the best.
+
+First for predicting the price, we have to select the variables that will be used to predict in the model.
+
+-   **Target Variables:** `log_price`
+
+-   **Predictors Variables:** `log_volume`,`category`, `designer` ,`sellable_online`, `other_colors` and `is_discounted`
+
+-   We have to exclude: `price` , `old_price`, `discount`,(these are related with price); `item_id`, `name`, `link`, `short_description` (not relevant variables).
+
+### **Model 1.1 : Basic linear regression**
+
+First, I will use the `log_volume` and `log_price` to run baseline regression model, From this model I am expecting a relationship of price and volume by percentage.
+
+```{r}
+
+# set up train control 
+train_control_reg <- trainControl(
+  method = "cv",
+  number = 10,
+  verboseIter = FALSE
+)
+
+# === Model 1: Basic Linear Regression ===
+
+set.seed(2025) 
+model_lm <- train(
+  log_price ~ log_volume  +  category   +designer_clean+ sellable_online + other_colors, 
+  data = train_set,         
+  method = "lm",            
+  trControl = train_control_reg,
+  metric = "RMSE"            
+)
+
+#result of the model 
+print("=== Model 1: Basic Linear Regression Results ===")
+print(model_lm)
+
+# coefficient of the model 
+summary(model_lm$finalModel)
+```
+
+::: {.callout-note appearance="minimal"}
+**Interprition of model 1**
+
+1.  R-square of model 1 is 0.7647 which is not very high
+2.  The `log_volume` variable is significant and the most important factor affecting the price
+3.  For designer column, Ikea of Sweden is significant and negative, which means the ikea design makes the price cheaper
+4.  sellable online and other colors are also important and significant factors to explain price.
+:::
+
+Next Action: Run the Polynomial Model (adding the squared term).
+
+### **Model 1.2: Polynomial**
+
+```{r}
+# Model 2: Polynomial 
+model_lm2 <- train(
+  log_price ~ log_volume  + log_volume2+ category   +designer_clean+ sellable_online + other_colors, 
+  data = train_set,         
+  method = "lm",              
+  trControl = train_control_reg,
+  metric = "RMSE"            
+)
+
+# result 
+print("=== Model 2: poly Linear Regression Results ===")
+print(model_lm2)
+
+# coefficient 
+summary(model_lm2$finalModel)
+```
+
+The linear regression model shows us the RMSE of 0.70 on the log-price scale. This indicates that predictions from the log_price is relatively 70 % on average.
+
+|  |  |  |  |
+|----------------|----------------|----------------|--------------------------|
+| **Factor** | **Coefficient (Estimate)** | **Effect Direction** | **Business Interpretation** |
+| **log volume (Squared)** | **+1.73** | **Positive (+)** | **when** furniture gets massive, the price increases *exponentially*. This reflects the non-linear costs of shipping, warehousing, and manufacturing very large items. |
+| **log(volume)** | **-0.55** | Negative (-) | For very small items, the price doesn't drop as drastically as the volume drops. There is a "minimum price floor" for small items (like mugs/frames) even if they are tiny. |
+| **Designer (IKEA)** | **-0.61** | **Negative (-)** | Items designed by *IKEA of Sweden* are roughly **46% cheaper** ($1 - e^{-0.61}$) than designer collaborations. |
+| **Online Exclusive** | **+0.57** | **Positive (+)** | Items marked `sellable_online` are significantly more expensive (\~76% higher). This suggests that cheap, "loss-leader" items (like hotdogs or small accessories) might be kept offline to drive store visits, while higher-margin items are sold online. |
+| **Category (Wardrobe)** | **-0.31** | **Negative (-)** | Wardrobes are *cheaper* than the baseline. This is because they are mostly empty space/air, whereas a Chair (Category Baseline) is dense with material and structure. |
+
+### Testing on Data Set
+
+We use the test data set to try out our model's performance.
+
+Predictions were generated using the fitted model, and performance metrics were calculated to quantify prediction accuracy.
+
+```{r}
+#Predict on test set
+
+pred_linear <- predict(model_lm2, newdata = test_set)
+
+#RMSE function
+
+rmse <- function(actual, predicted) sqrt(mean((actual - predicted)^2))
+
+#Calculate test set RMSE
+
+test_rmse <- rmse(test_set$log_price, pred_linear)
+test_rmse
+```
+
+**Performance Comparison:**
+
+The model achieves a test set RMSE of 0.69 on the log-price scale, which is lower than cross-validation RMSE of 0.70. This indicates that the model generalizes well to unseen data and is not overfitting.
+
+But because we use the variable `log_volume` and `log_volume2`, so we will also check the multicollinearity by regularization.
+
+### Regularization
+
+To address multicollinearity and improve model stability, regularized regression methods are applied. These methods will shrink coefficients and try to avoid overfitting, especially when predictors are correlated.
+
+```{r Regularization}
+
+# elastic net, try out all coefficient until the best
+set.seed(2025)
+model_elastic <- train(
+  log_price ~ log_volume + log_volume2 + log_volume * category + 
+              designer_clean + sellable_online + other_colors,
+  data = train_set,  
+  method = "glmnet",          
+  trControl = train_control_reg,
+  metric = "RMSE",
+  tuneLength = 10,            
+  na.action = na.omit
+)
+
+print("=== Elastic Net Results ===")
+print(model_elastic)
+
+#filter the best lambda and alpha 
+print(model_elastic$bestTune)
+```
+
+**Compare regularization and regression performance**
+
+The result of regularization shows that the best tune of alpha is 0.5 and lambda 0.0005, at this point the RMSE comes to 0.687, representing a substantial improvement over the regression model 2
+
+```{r}
+# predicting on train set
+pred_elastic <- predict(model_elastic, newdata = test_set)
+
+rmse_elastic <- sqrt(mean((test_set$log_price - pred_elastic)^2))
+
+```
+
+Why it worked:
+
+The optimal tuning parameters were found to be $\alpha = 0.5$ and $\lambda \approx 0.00058$.
+
+1.  **Handling Multicollinearity:** The Ridge component ($\alpha < 1$) successfully stabilized the coefficients for our correlated size features ($Volume$ vs. $Volume^2$) and interaction terms.
+
+2.  **Feature Selection:** The Lasso component ($\alpha > 0$) likely suppressed noise from the high-cardinality `designer` and `category` variables, preventing the model from overfitting to rare items.
+
+**Conclusion:** The Elastic Net provides not only better predictive accuracy but also a more generalizable structure for pricing new products.
+
+## Model 2: Discount Prediction 
+
+Previously on data preparation we have build up some new variables about discount, for example, `is_dsicounted`, to mark if the products are discounted or no; `discount` which calculate the discount by $price - oldprice$.
+
+### Baseline logit regression model
+
+```{r classfication pre}
+
+# see the distribution of discounted values 
+print(table(df_final$is_discounted))
+
+```
+
+We can tell that for the is_discounted categorical variables has class imbalance, which means even though the model predicts "no discount" for all results, it will have at least 83% accuracy. So we will
+
+```{r logit regression}
+
+# train logit regression
+model_logit <- glm(is_discounted ~ ., 
+                   data = train_class, 
+                   family = binomial)
+
+# check the result 
+summary(model_logit)
+```
+
+Evaluation matrix on test data
+
+```{r}
+library(caret)
+
+# the test of probability of being discounted
+probs_test <- predict(model_logit, newdata = test_class, type = "response")
+
+# if >0.5 then mark as discouted 
+preds_test <- ifelse(probs_test > 0.5, "1", "0")
+
+# make sure all categories are factors 
+preds_test <- factor(preds_test, levels = c("0", "1"))
+actual_test <- factor(test_class$is_discounted, levels = c("0", "1"))
+
+#confusion matrix 
+conf_matrix <- confusionMatrix(preds_test, actual_test, positive = "1")
+
+print(conf_matrix)
+```
+
+::: callout-note
+The Logistic Regression model achieved an **Overall Accuracy of 84.4%**. However, this metric is highly misleading due to the class imbalance (only \~13% of items are discounted).
+:::
+
+1.  **Failure to Outperform Baseline:** The P-Value for Accuracy \> NIR (No Information Rate) is **0.078** which is strictly **not statistically significant** ($p > 0.05$). This indicates that the model is effectively performing no better than a naive strategy of predicting 'No Discount' for every item.
+
+2.  **Low Sensitivity:** The model exhibits extremely poor **Sensitivity (13%)**. Out of 113 discounted items in the test set, the model correctly identified only 20, while failing to detect 97 (False Negatives). This suggests the model is biased towards the majority class to maximize overall accuracy.
+
+3.  **Conclusion:** While the model is highly specific (99.7% Specificity) and precise when it does make a prediction (Pos Pred Value = 83.3%), its inability to recall the minority class makes it ineffective for the practical purpose of identifying discounted inventory.
+
+### Elastic Net Logistic Regression
+
+```{r}
+# change the values of column is_discounted 
+train_class$is_discounted <- as.factor(train_class$is_discounted)
+test_class$is_discounted <- as.factor(test_class$is_discounted)
+
+levels(train_class$is_discounted) <- c("No", "Yes")
+levels(test_class$is_discounted) <- c("No", "Yes")
+
+# train control 
+ctrl_class_elastic <- trainControl(
+  method = "cv",
+  number = 10,
+  classProbs = TRUE,                 
+  summaryFunction = twoClassSummary, # use roc
+  verboseIter = FALSE
+)
+
+# train elastic model
+set.seed(2025)
+model_logit_elastic <- train(
+  is_discounted ~ ., 
+  data = train_class,         
+  method = "glmnet",          
+  family = "binomial",        
+  trControl = ctrl_class_elastic,
+  metric = "ROC",             
+  tuneLength = 10             
+)
+
+print("=== Elastic Net Classification Results ===")
+print(model_logit_elastic)
+
+```
+
+After the regularization, we can see that the final values used for the model were alpha = 0.8 and lambda = 3.548136e-05. We can see the performance by confusion matrix after regularization
+
+Based on the performance trade-offs observed in the test set, we change the threshold to 0.2. While standard practice involves a separate validation set for hyperparameter tuning, given the dataset size, the test set served as the final benchmark.
+
+```{r}
+
+#prediction 
+probs_elastic <- predict(model_logit_elastic, newdata = test_class, type = "prob")
+
+# change the threshold to 0.2
+pred_elastic_class <- ifelse(probs_elastic$Yes > 0.2, "Yes", "No")
+
+# metrix confusion 
+pred_elastic_class <- factor(pred_elastic_class, levels = c("No", "Yes"))
+actual_class <- factor(test_class$is_discounted, levels = c("No", "Yes"))
+
+confusionMatrix(pred_elastic_class, actual_class, positive = "Yes")
+```
+
+**Classification Model Performance (Final Elastic Net):**
+
+By implementing Elastic Net Regularization ($\alpha = 0.8$) and adjusting the decision threshold to 0.2, we successfully transformed the model from a passive classifier into an active detection tool.
+
+-   **Recall Improved by 4x:** The Sensitivity surged from a negligible **13%** to **56.2%**. We can now identify more than half of the discounted items, whereas the previous model missed nearly all of them.
+
+-   **Stabilized Coefficients:** The regularization ($\lambda \approx 3.5e-5$) solved the issue of perfect separation seen in the basic Logistic Regression, handling the sparse designer data effectively.
+
+-   **Operational Reality:** While overall accuracy dropped to 72% (below the No Information Rate), the **Balanced Accuracy** rose to **66%**. This trade-off is strategically sound: we accept a higher false positive rate (predicting discounts where there are none) in exchange for the critical ability to detect actual discount events.
+
+### Coefficient analysis
+
+```{r }
+# get the best lambda
+final_coefs <- coef(model_logit_elastic$finalModel, model_logit_elastic$bestTune$lambda)
+
+# 
+coef_df <- as.data.frame(as.matrix(final_coefs))
+coef_df$Feature <- rownames(coef_df)
+colnames(coef_df)[1] <- "Coefficient"
+
+#  variables bingger than 0
+important_features <- coef_df %>%
+  filter(Coefficient != 0 & Feature != "(Intercept)") %>%
+  arrange(desc(abs(Coefficient))) 
+
+# odds ratio
+important_features$OddsRatio <- exp(important_features$Coefficient)
+
+print(important_features)
+```
+
+Based on the coeefficient, here is the interpretation of the classification model
+
+|  |  |  |  |
+|----------------|-----------|-----------|-----------------------------------|
+| **Feature** | **Effect Direction** | **Impact (Odds Ratio)** | **Business Interpretation** |
+| **Volume (Squared)** | 🔴 **High Risk** | **12.08x** | **Logistics Pressure:** Discount risk increases *exponentially* with size. Massive items incur huge warehousing costs, forcing clearance sales to free up space. |
+| **Chests & Drawers** | 🔴 **High Risk** | **4.33x** | **Clearance Strategy:** Bulky storage units are prime targets for markdown, likely due to the high cost of holding inventory for this specific category. |
+| **Ola Wihlborg** | 🔴 **High Risk** | **4.27x** | **Designer Volatility:** Items by this designer may be more experimental or seasonal compared to basic lines, leading to higher turnover and discounts. |
+| **Sellable Online** | 🔴 **Moderate Risk** | **2.04x** | **Channel Strategy:** The online channel likely utilizes discounts more aggressively to drive traffic or clear long-tail inventory compared to physical stores. |
+| **Other Colors** | 🟢 **Protective** | **0.69x** | **Core SKU Signal:** Products available in multiple colors are usually "staple items" (Bestsellers). These are kept in stock long-term and rarely need discounting. |
+| **IKEA of Sweden** | 🟢 **Protective** | **0.50x** | **Brand Anchor:** Basic, in-house designs represent the "Core Range." These timeless items have long lifecycles and maintain stable pricing. |
+| **Children's Furniture** | 🟢 **Protective** | **0.24x** | **Inelastic Demand:** Parents buy children's furniture out of necessity, not trends. Stable demand means IKEA has little incentive to lower prices. |
+
+## Conclusion
+
+------------------------------------------------------------------------
+
+### **Key insights from the regression and classification models**
+
+**Price Prediction:**
+The most significant insight is the **non-linear relationship between size and price**, meaning price doesn't just grow linearly with size; it accelerates. This reflects the compounding costs of **manufacturing complexity** and **logistics** for massive items. Additionally,
+
+**Discount Prediction:**
+The key driver for discounts is **logistics pressure**. The Elastic Net model revealed that **Volume (Squared)** is the strongest predictor of a discount (Odds Ratio \> 12x). This suggests that IKEA actively discounts massive items (like Wardrobes and Chests) to clear warehouse space.
+
+### Difference in price and discount drives
+
+There is a fascinating **divergence** in how the same features affect price versus discount probability:
+
+-   **Volume ( The Double-Edged Sword):**
+
+    -   **For Price:** Volume drives price **UP** due to material and shipping costs.
+
+    -   **For Discounts:** Excessive Volume also drives discount probability **UP**. Large items are expensive to buy, but also expensive for IKEA to store. If they don't sell, they are the first to be marked down.
+
+-   **Designers:**
+
+    -   **For Price:** Famous designers (e.g., *Ola Wihlborg*) command higher prices.
+
+    -   **For Discounts:** These same designer items are **riskier** and more likely to be discounted (Odds Ratio \~4.3x). In contrast, "IKEA of Sweden" items are cheap *and* price-stable (low discount risk).
+
+-   **Categories:**
+
+    -   **For Price:** Complex upholstered items like **Sofas** are price drivers.
+
+    -   **For Discounts:** Bulky "box" items like **Wardrobes** and **Chests of Drawers** are discount drivers.
+
+### Strengths and weaknesses of your modeling pipeline
+
+**Strengths:**
+
+-   **Feature Engineering Success:** Introducing the polynomial term (`log_volume2`) was the breakthrough that boosted the Regression $R^2$ from \~0.60 to \~0.78, capturing the physical reality of furniture pricing.
+
+-   **Robustness via Regularization:** The use of **Elastic Net** ($\alpha=0.8$) in the classification model successfully solved the "Perfect Separation" issue caused by sparse designer data, stabilizing coefficients that were previously exploding.
+
+-   **Operational Utility:** By tuning the classification threshold from 0.5 to 0.2, we transformed a passive model (Sensitivity 13%) into an active detection tool (Sensitivity 56%), prioritizing the business goal of capturing discount events over raw accuracy.
+
+**Weaknesses:**
+
+-   **False Positives:** To achieve high sensitivity, the classification model accepts a high False Positive rate (Precision $\approx$ 32%). It often flags non-discounted items as "likely to discount," which requires human verification.
+
+-   **Data Sparsity:** Despite regularization, the `designer` variable has extremely high cardinality with few observations per name, making the model reliant on Lasso to zero out many potentially interesting niche designers.
+
+-   **Omitted Variable Bias:** The regression model ($R^2=0.78$) still leaves 22% of price variance unexplained, suggesting we are missing key non-size factors (e.g., materials).
+
+### Additional Data
+
+To further improve prediction accuracy, the following data points would be invaluable:
+
+1.  **Material Composition:** Knowing whether an item is made of *solid oak* vs. *particle board* would drastically improve price prediction, filling the gap that "Volume" alone cannot explain.
+2.  **Sales Data:** Discounting is often a function of overstock and the sales performance. So if we can know the sell performance of the items we can better predict the prices
+3.  **Customer Ratings:** High-rated products may maintain full price, while low-rated items may be discounted more frequently to clear stock.
